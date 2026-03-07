@@ -77,6 +77,73 @@ async function doRefreshToken(refreshToken) {
   return res.json();
 }
 
+// ── Shared Token Manager ────────────────────────────────────────────────────
+class SharedTokenManager {
+  constructor() {
+    // Memory cache for credentials
+    this.memoryCache = {
+      credentials: null,
+      lastCheck: 0
+    };
+    // Promise to prevent concurrent refreshes
+    this.refreshPromise = null;
+  }
+
+  // Check if credentials are valid based on expiry
+  isTokenValid(credentials) {
+    if (!credentials?.expires) {
+      return false;
+    }
+    return Date.now() < credentials.expires - REFRESH_BUFFER_MS;
+  }
+
+  // Get valid credentials with refresh if needed
+  async getValidCredentials(auth, forceRefresh = false) {
+    // If not forcing refresh and we have valid credentials, return them
+    if (!forceRefresh && this.memoryCache.credentials && this.isTokenValid(this.memoryCache.credentials)) {
+      return this.memoryCache.credentials;
+    }
+
+    // If a refresh is already in progress, wait for it
+    if (this.refreshPromise) {
+      return await this.refreshPromise;
+    }
+
+    // Start refresh process
+    this.refreshPromise = this.performTokenRefresh(auth, forceRefresh);
+    try {
+      const result = await this.refreshPromise;
+      return result;
+    } finally {
+      this.refreshPromise = null;
+    }
+  }
+
+  // Perform the actual token refresh
+  async performTokenRefresh(auth, forceRefresh = false) {
+    if (!auth.refresh) {
+      throw new Error("No refresh token available for token refresh");
+    }
+
+    const response = await doRefreshToken(auth.refresh);
+    
+    const credentials = {
+      access: response.access_token,
+      refresh: response.refresh_token ?? auth.refresh,
+      expires: Date.now() + response.expires_in * 1000,
+      accountId: auth.accountId
+    };
+
+    // Update memory cache
+    this.memoryCache.credentials = credentials;
+    this.memoryCache.lastCheck = Date.now();
+
+    return credentials;
+  }
+}
+
+const tokenManager = new SharedTokenManager();
+
 // ── Plugin ──────────────────────────────────────────────────────────────────
 export const QwenPlugin = async () => {
   return {
@@ -93,19 +160,9 @@ export const QwenPlugin = async () => {
         // in the oauth result type). Falls back to DEFAULT_BASE_URL if absent.
         const baseURL = resolveBaseURL(auth.accountId);
 
-        // Mutable token state — refreshed in place within this loader closure.
-        let access  = auth.access;
-        let refresh = auth.refresh;
-        let expires = auth.expires;
-
-        const getValidToken = async () => {
-          if (Date.now() >= expires - REFRESH_BUFFER_MS) {
-            const data = await doRefreshToken(refresh);
-            access  = data.access_token;
-            refresh = data.refresh_token ?? refresh;
-            expires = Date.now() + data.expires_in * 1000;
-          }
-          return access;
+        // Get valid credentials using the shared token manager
+        const getValidCredentials = async () => {
+          return await tokenManager.getValidCredentials(auth);
         };
 
         return {
@@ -115,7 +172,9 @@ export const QwenPlugin = async () => {
           // auth is injected per-request by the fetch interceptor below.
           apiKey: "oauth",
           fetch: async (input, init) => {
-            const token = await getValidToken();
+            // First, get valid credentials
+            const credentials = await getValidCredentials();
+            let token = credentials.access;
 
             // Clone init so we can mutate headers and body.
             const headers = new Headers(init?.headers);
@@ -147,7 +206,49 @@ export const QwenPlugin = async () => {
               }
             }
 
-            return globalThis.fetch(new Request(input, { ...init, headers, body }));
+            // Make the initial request
+            const initialRequest = new Request(input, { ...init, headers, body });
+            let response = await globalThis.fetch(initialRequest);
+
+            // If the response indicates an authentication error, refresh the token and retry
+            if (response.status === 401 || response.status === 403 || 
+                (response.status >= 400 && response.status < 500)) {
+              
+              // Parse the response to check for specific error messages
+              const responseText = await response.text();
+              const isAuthError = responseText.includes("Incorrect API key provided") ||
+                                 responseText.includes("insufficient_quota") ||
+                                 response.status === 401 ||
+                                 response.status === 403;
+
+              if (isAuthError) {
+                // Force refresh the credentials
+                const refreshedCredentials = await tokenManager.getValidCredentials(auth, true);
+                const refreshedToken = refreshedCredentials.access;
+
+                // Update headers with new token
+                const refreshedHeaders = new Headers(init?.headers);
+                refreshedHeaders.set("Authorization", `Bearer ${refreshedToken}`);
+                refreshedHeaders.set("X-DashScope-AuthType",     "qwen-oauth");
+                refreshedHeaders.set("X-DashScope-CacheControl", "enable");
+                refreshedHeaders.set("X-DashScope-UserAgent",    "QwenCode/0.11.1 (darwin; arm64)");
+
+                // Retry with the refreshed token
+                const retryRequest = new Request(input, { ...init, headers: refreshedHeaders, body });
+                response = await globalThis.fetch(retryRequest);
+              } else {
+                // If it wasn't an auth error, re-throw the original response
+                // Create a new response with the original text and status
+                return new Response(responseText, {
+                  status: response.status,
+                  statusText: response.statusText,
+                  headers: response.headers
+                });
+              }
+            }
+
+            // Return the response (either original or after retry)
+            return response;
           },
         };
       },

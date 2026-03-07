@@ -107,3 +107,35 @@ Other model IDs tested on `portal.qwen.ai` with OAuth:
 | `qwen3-max-2026-01-23` | 400 model not supported |
 
 `qwen3-coder-plus` is the recommended model for use with this plugin.
+
+---
+
+## Error Handling and Token Refresh
+
+The official qwen CLI implements sophisticated error handling and token refresh mechanisms:
+
+### Shared Token Manager
+
+The CLI uses a shared token manager that:
+- Maintains memory cache of credentials with validation
+- Prevents concurrent token refreshes with promise-based locking
+- Handles credential reload if stored credentials are updated by another process
+- Implements force-refresh on authentication errors
+
+### Automatic Retry Logic
+
+When authentication errors occur, the CLI:
+- Identifies auth-specific failures (401, 403, specific error messages)
+- Forces a token refresh even if the token appears valid by expiry time
+- Retries the failed request with the new credentials
+- Has proper error propagation if retries also fail
+
+### Plugin Implementation
+
+This plugin now implements similar error handling:
+- Memory caching of credentials with validation
+- Concurrent refresh prevention
+- Automatic token refresh and retry on auth failures (HTTP 401/403, specific error messages)
+- Robust error detection beyond just time-based expiry checks
+
+The plugin detects authentication errors like "Incorrect API key provided" or "insufficient_quota" that may indicate token issues, forces a refresh of the OAuth token, and retries the request with the new token - replicating the resilience of the official CLI.

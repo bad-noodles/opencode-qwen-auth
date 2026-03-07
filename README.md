@@ -9,6 +9,10 @@ OpenCode plugin that authenticates with Qwen via OAuth — use your free [Qwen C
 - A free account at [qwen.ai](https://qwen.ai) (the same one used by the `qwen` CLI)
 - No API key required
 
+## Free Quota
+
+The Qwen Code account provides a generous free quota that allows for substantial usage. The exact limits may vary, but typically include thousands of tokens per day/month for the qwen3-coder-plus model.
+
 ## Setup
 
 1. Add the plugin to your `opencode.json`:
@@ -54,6 +58,7 @@ The plugin implements the same device code + PKCE OAuth flow used by the officia
 - Sets the `X-DashScope-AuthType: qwen-oauth` header required by the backend
 - Resolves the base URL dynamically from the `resource_url` field in the token response
 - Injects a system message if the request lacks one (required to access Qwen Code quota — see [`REVERSE_ENGINEERING.md`](./REVERSE_ENGINEERING.md))
+- Implements robust error handling with automatic token refresh on authentication failures
 
 ## Updating
 
