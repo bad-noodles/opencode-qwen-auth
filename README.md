@@ -1,5 +1,7 @@
 # opencode-qwen-auth
 
+> **Alpha software.** This plugin is early-stage and may have rough edges. Bug reports and feedback are welcome — please [open an issue](https://github.com/bad-noodles/opencode-qwen-auth/issues).
+
 OpenCode plugin that authenticates with Qwen via OAuth — use your free [Qwen Code](https://qwen.ai) account instead of API billing.
 
 > **Caution:** This plugin relies on the same OAuth flow as the official Qwen Code CLI. Alibaba could restrict third-party access at any time. Use at your own discretion.
@@ -68,6 +70,16 @@ OpenCode does not auto-update plugins. To get the latest version:
 rm -rf ~/.cache/opencode/node_modules/opencode-qwen-auth
 opencode
 ```
+
+## Reporting issues
+
+Run the diagnostic script and include the output in your bug report:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/bad-noodles/opencode-qwen-auth/main/diagnose.sh | sh
+```
+
+Then [open an issue](https://github.com/bad-noodles/opencode-qwen-auth/issues/new?template=bug_report.md). See [CONTRIBUTING.md](./CONTRIBUTING.md) for more details.
 
 ## Local development
 

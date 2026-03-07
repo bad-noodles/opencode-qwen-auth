@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { createTokenManager, fileSidecar } from "./token-manager.js";
 
 // ── OAuth constants (verified from /opt/homebrew/bin/qwen source) ──────────
 const CLIENT_ID       = "f0304373b74a44d2b584a3fb70ca9e56";
@@ -9,9 +10,6 @@ const TOKEN_URL       = "https://chat.qwen.ai/api/v1/oauth2/token";
 
 // ── Fallback base URL if resource_url is missing from stored auth ───────────
 const DEFAULT_BASE_URL = "https://portal.qwen.ai/v1";
-
-// ── Refresh token 60s before actual expiry ──────────────────────────────────
-const REFRESH_BUFFER_MS = 60_000;
 
 // ── Resolve base URL from resource_url (mirrors qwen CLI's getCurrentEndpoint)
 function resolveBaseURL(resourceUrl) {
@@ -63,86 +61,8 @@ async function pollToken(deviceCode, codeVerifier) {
   return { status: "success", ...data };
 }
 
-async function doRefreshToken(refreshToken) {
-  const res = await fetch(TOKEN_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type:    "refresh_token",
-      client_id:     CLIENT_ID,
-      refresh_token: refreshToken,
-    }),
-  });
-  if (!res.ok) throw new Error(`Token refresh failed: ${res.status} ${await res.text()}`);
-  return res.json();
-}
-
-// ── Shared Token Manager ────────────────────────────────────────────────────
-class SharedTokenManager {
-  constructor() {
-    // Memory cache for credentials
-    this.memoryCache = {
-      credentials: null,
-      lastCheck: 0
-    };
-    // Promise to prevent concurrent refreshes
-    this.refreshPromise = null;
-  }
-
-  // Check if credentials are valid based on expiry
-  isTokenValid(credentials) {
-    if (!credentials?.expires) {
-      return false;
-    }
-    return Date.now() < credentials.expires - REFRESH_BUFFER_MS;
-  }
-
-  // Get valid credentials with refresh if needed
-  async getValidCredentials(auth, forceRefresh = false) {
-    // If not forcing refresh and we have valid credentials, return them
-    if (!forceRefresh && this.memoryCache.credentials && this.isTokenValid(this.memoryCache.credentials)) {
-      return this.memoryCache.credentials;
-    }
-
-    // If a refresh is already in progress, wait for it
-    if (this.refreshPromise) {
-      return await this.refreshPromise;
-    }
-
-    // Start refresh process
-    this.refreshPromise = this.performTokenRefresh(auth, forceRefresh);
-    try {
-      const result = await this.refreshPromise;
-      return result;
-    } finally {
-      this.refreshPromise = null;
-    }
-  }
-
-  // Perform the actual token refresh
-  async performTokenRefresh(auth, forceRefresh = false) {
-    if (!auth.refresh) {
-      throw new Error("No refresh token available for token refresh");
-    }
-
-    const response = await doRefreshToken(auth.refresh);
-    
-    const credentials = {
-      access: response.access_token,
-      refresh: response.refresh_token ?? auth.refresh,
-      expires: Date.now() + response.expires_in * 1000,
-      accountId: auth.accountId
-    };
-
-    // Update memory cache
-    this.memoryCache.credentials = credentials;
-    this.memoryCache.lastCheck = Date.now();
-
-    return credentials;
-  }
-}
-
-const tokenManager = new SharedTokenManager();
+// ── Shared token manager (one instance per process) ─────────────────────────
+const tokenManager = createTokenManager({ sidecar: fileSidecar });
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 export const QwenPlugin = async () => {
@@ -160,11 +80,6 @@ export const QwenPlugin = async () => {
         // in the oauth result type). Falls back to DEFAULT_BASE_URL if absent.
         const baseURL = resolveBaseURL(auth.accountId);
 
-        // Get valid credentials using the shared token manager
-        const getValidCredentials = async () => {
-          return await tokenManager.getValidCredentials(auth);
-        };
-
         return {
           // Override the base URL dynamically from the token's resource_url.
           baseURL,
@@ -172,8 +87,7 @@ export const QwenPlugin = async () => {
           // auth is injected per-request by the fetch interceptor below.
           apiKey: "oauth",
           fetch: async (input, init) => {
-            // First, get valid credentials
-            const credentials = await getValidCredentials();
+            const credentials = await tokenManager.getValidCredentials(auth);
             let token = credentials.access;
 
             // Clone init so we can mutate headers and body.
@@ -206,48 +120,28 @@ export const QwenPlugin = async () => {
               }
             }
 
-            // Make the initial request
+            // Make the initial request.
             const initialRequest = new Request(input, { ...init, headers, body });
             let response = await globalThis.fetch(initialRequest);
 
-            // If the response indicates an authentication error, refresh the token and retry
-            if (response.status === 401 || response.status === 403 || 
-                (response.status >= 400 && response.status < 500)) {
-              
-              // Parse the response to check for specific error messages
-              const responseText = await response.text();
-              const isAuthError = responseText.includes("Incorrect API key provided") ||
-                                 responseText.includes("insufficient_quota") ||
-                                 response.status === 401 ||
-                                 response.status === 403;
+            // If the response indicates an authentication error, refresh the
+            // token and retry. Only 401/403 are treated as auth errors; other
+            // 4xx (e.g. 400 bad model, 422 validation) are returned as-is to
+            // avoid wasting a token refresh on non-auth failures.
+            if (response.status === 401 || response.status === 403) {
+              const refreshedCredentials = await tokenManager.getValidCredentials(auth, true);
+              const refreshedToken = refreshedCredentials.access;
 
-              if (isAuthError) {
-                // Force refresh the credentials
-                const refreshedCredentials = await tokenManager.getValidCredentials(auth, true);
-                const refreshedToken = refreshedCredentials.access;
+              const refreshedHeaders = new Headers(init?.headers);
+              refreshedHeaders.set("Authorization", `Bearer ${refreshedToken}`);
+              refreshedHeaders.set("X-DashScope-AuthType",     "qwen-oauth");
+              refreshedHeaders.set("X-DashScope-CacheControl", "enable");
+              refreshedHeaders.set("X-DashScope-UserAgent",    "QwenCode/0.11.1 (darwin; arm64)");
 
-                // Update headers with new token
-                const refreshedHeaders = new Headers(init?.headers);
-                refreshedHeaders.set("Authorization", `Bearer ${refreshedToken}`);
-                refreshedHeaders.set("X-DashScope-AuthType",     "qwen-oauth");
-                refreshedHeaders.set("X-DashScope-CacheControl", "enable");
-                refreshedHeaders.set("X-DashScope-UserAgent",    "QwenCode/0.11.1 (darwin; arm64)");
-
-                // Retry with the refreshed token
-                const retryRequest = new Request(input, { ...init, headers: refreshedHeaders, body });
-                response = await globalThis.fetch(retryRequest);
-              } else {
-                // If it wasn't an auth error, re-throw the original response
-                // Create a new response with the original text and status
-                return new Response(responseText, {
-                  status: response.status,
-                  statusText: response.statusText,
-                  headers: response.headers
-                });
-              }
+              const retryRequest = new Request(input, { ...init, headers: refreshedHeaders, body });
+              response = await globalThis.fetch(retryRequest);
             }
 
-            // Return the response (either original or after retry)
             return response;
           },
         };
@@ -268,9 +162,19 @@ export const QwenPlugin = async () => {
               interval = 5,
             } = deviceAuth;
 
+            // Try to open the browser automatically; silently fall back if the
+            // 'open' package is unavailable (e.g. headless / CLI-only env).
+            // The URL is always displayed by opencode as a fallback.
+            try {
+              const { default: open } = await import("open");
+              await open(verification_uri_complete);
+            } catch {
+              // ignore — opencode will still display the URL
+            }
+
             return {
               url:          verification_uri_complete,
-              instructions: "Open the URL in your browser and authorize the application.",
+              instructions: "Authorize the application in your browser.",
               method:       "auto",
               callback: async () => {
                 const expiresAt = Date.now() + expires_in * 1000;
