@@ -1,0 +1,14 @@
+{
+  "name": "opencode-qwen-auth",
+  "version": "1.0.0",
+  "description": "OpenCode plugin for Qwen OAuth — use your free Qwen Code account instead of API billing",
+  "type": "module",
+  "main": "index.js",
+  "keywords": ["opencode", "opencode-plugin", "qwen", "alibaba", "oauth", "authentication", "ai", "plugin"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bad-noodles/opencode-qwen-auth.git"
+  },
+  "homepage": "https://github.com/bad-noodles/opencode-qwen-auth#readme"
+}
