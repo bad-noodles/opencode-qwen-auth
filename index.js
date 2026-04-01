@@ -13,7 +13,8 @@ const DEFAULT_BASE_URL = "https://portal.qwen.ai/v1";
 
 // ── Resolve base URL from resource_url (mirrors qwen CLI's getCurrentEndpoint)
 function resolveBaseURL(resourceUrl) {
-  if (!resourceUrl) return DEFAULT_BASE_URL;
+  // Handle cases where resourceUrl is undefined, null, or the string "undefined"
+  if (!resourceUrl || resourceUrl === "undefined") return DEFAULT_BASE_URL;
   const base = resourceUrl.startsWith("http") ? resourceUrl : `https://${resourceUrl}`;
   return base.endsWith("/v1") ? base : `${base}/v1`;
 }
@@ -196,7 +197,9 @@ export const QwenPlugin = async () => {
                       expires:   Date.now() + result.expires_in * 1000,
                       // Carry resource_url through accountId so the loader
                       // can resolve the correct base URL dynamically.
-                      accountId: result.resource_url,
+                      // If resource_url is not provided, use undefined and let
+                      // resolveBaseURL fall back to DEFAULT_BASE_URL.
+                      accountId: result.resource_url || undefined,
                     };
                   }
                 }
