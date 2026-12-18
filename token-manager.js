@@ -202,8 +202,8 @@ export function createTokenManager({
 
 // ─── Real doRefresh (used in production) ─────────────────────────────────────
 
-const TOKEN_URL = "https://chat.qwen.ai/api/v1/oauth2/token";
-const CLIENT_ID = "f0304373b74a44d2b584a3fb70ca9e56";
+const TOKEN_URL = "https://auth.qwen.ai/api/oauth/token";
+const CLIENT_ID = "qwen-code-cli";
 
 function defaultDoRefresh(refreshToken, init) {
   return fetch(TOKEN_URL, init);
